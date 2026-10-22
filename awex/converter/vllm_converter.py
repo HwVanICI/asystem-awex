@@ -25,13 +25,18 @@ from awex.converter.sglang_converter import (
     LinearMLASGlangConverterMixin,
     SGlangToHFWeightConverter,
 )
-from awex.converter.weights_converter import append_scale_inv, normalize_scale_inv_name
+from awex.converter.weights_converter import (
+    append_scale_inv,
+    normalize_scale_inv_name,
+)
 
 
 class VLLMToHFWeightConverter(
     LinearMLASGlangConverterMixin,
     SGlangToHFWeightConverter,
 ):
+    _engine_name = "vllm"
+
     def _normalize_name(self, name: str) -> str:
         name, has_scale_inv = normalize_scale_inv_name(name)
         replacements = [

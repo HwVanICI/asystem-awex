@@ -21,12 +21,19 @@ from typing import List, Tuple
 import torch
 from transformers import PretrainedConfig
 
-from awex.converter.weights_converter import append_scale_inv, normalize_scale_inv_name
+from awex.converter.weights_converter import (
+    append_scale_inv,
+    convert_native_moe_param,
+    direct_moe_transfer_enabled,
+    normalize_scale_inv_name,
+)
 
 
 # all sglang related imports must be local imports to avoid import error if
 # users use other engine.
 class SGlangToHFWeightConverter:
+    _engine_name = "sglang"
+
     # vLLM also inherits this base; defaults preserve ordinary parameter updates.
     def iter_model_parameters(self, model):
         """Yield exchange tensors; model converters may include runtime weights."""
@@ -52,6 +59,13 @@ class SGlangToHFWeightConverter:
         self.ep_size = infer_engine_config.ep_size
         self.ep_rank = self.rank_info.ep_rank
         self.device_backend = self._resolve_device_backend(infer_engine_config)
+        self._direct_moe = direct_moe_transfer_enabled(
+            model_config,
+            self.device_backend,
+            self._engine_name,
+            rank_info,
+            infer_engine_config,
+        )
 
     @staticmethod
     def _cfg_value(config, key: str, default=None):
@@ -210,6 +224,8 @@ class SGlangToHFWeightConverter:
             mlp.shared_experts.gate_up_proj.weight
             mlp.shared_experts.down_proj.weight
         """
+        if self._direct_moe:
+            return self._convert_expert_moe_param(name, parameter, layer_number)
         converted_params = []
         # Get number of router experts from config
         num_router_experts = (
@@ -250,6 +266,12 @@ class SGlangToHFWeightConverter:
         """Convert expert parameters from SGlang to HuggingFace format."""
         # w13_weight shape: num_experts_per_partition, 2 * intermediate_size, hidden_size
         # w2_weight shape: num_experts_per_partition, hidden_size, intermediate_size
+        if self._direct_moe:
+            converted = convert_native_moe_param(
+                name, parameter, self.model_config, self.ep_rank, self.ep_size
+            )
+            if converted is not None:
+                return converted
         if "expert_bias" in name:
             return [(name, parameter)]
         if "shared_experts" in name:

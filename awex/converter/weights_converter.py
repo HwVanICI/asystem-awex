@@ -22,6 +22,90 @@ from awex import logging
 logger = logging.getLogger(__name__)
 
 
+def direct_moe_transfer_enabled(
+    model_config, device_backend, engine_name, rank_info, infer_engine_config=None
+) -> bool:
+    """Select native Ascend expert views independently of the P2P transport."""
+    if (
+        device_backend != "npu"
+        or engine_name != "vllm"
+        or not (
+            getattr(model_config, "num_experts", None)
+            or getattr(model_config, "n_routed_experts", 0)
+        )
+    ):
+        return False
+    if isinstance(infer_engine_config, dict):
+        tp_size = infer_engine_config.get("tp_size")
+        ep_size = infer_engine_config.get("ep_size")
+    else:
+        tp_size = getattr(infer_engine_config, "tp_size", None)
+        ep_size = getattr(infer_engine_config, "ep_size", None)
+    if tp_size is None or ep_size is None:
+        raise ValueError("Direct NPU MoE transfer requires inference TP/EP config")
+    # vLLM's non-EP experts are TP-sharded even when rank metadata reports
+    # expert TP=1. Both converters see this same inference configuration.
+    if ep_size == 1 and tp_size > 1:
+        return False
+    if rank_info.ep_tp_size != 1:
+        raise ValueError("Direct NPU MoE transfer requires expert TP=1")
+    if getattr(model_config, "quantization_config", None):
+        raise ValueError("Direct NPU MoE transfer requires unquantized weights")
+    return True
+
+
+def convert_native_moe_param(
+    name: str,
+    parameter: torch.Tensor,
+    model_config,
+    ep_rank: int,
+    ep_size: int,
+):
+    """Expose native Ascend expert views after its post-load transpose.
+
+    This is a backend layout contract, not orientation detection by shape:
+    square w13 matrices still contain transposed weights.
+    """
+    if "shared_experts" in name:
+        return None
+    hidden = model_config.hidden_size
+    intermediate = model_config.moe_intermediate_size
+    if name.endswith(".w13_weight"):
+        target, shape = "gate_up_proj_transposed.weight", (hidden, 2 * intermediate)
+    elif name.endswith(".w2_weight"):
+        target, shape = "down_proj_transposed.weight", (intermediate, hidden)
+    else:
+        return None
+    num_experts = (
+        getattr(model_config, "num_experts", None) or model_config.n_routed_experts
+    )
+    shape = (num_experts // ep_size, *shape)
+    if (
+        num_experts % ep_size != 0
+        or parameter.shape != shape
+        or not parameter.is_contiguous()
+        or parameter.dtype not in (torch.bfloat16, torch.float16)
+    ):
+        raise ValueError(
+            f"Direct NPU MoE transfer requires unpadded contiguous FP16/BF16 experts: "
+            f"{name}, expected {shape}, "
+            f"got {tuple(parameter.shape)}, {parameter.dtype}"
+        )
+    if parameter.device.type == "npu":
+        import torch_npu
+
+        npu_format = torch_npu.get_npu_format(parameter)
+        if npu_format not in (0, 2):
+            raise ValueError(
+                f"Direct NPU MoE transfer requires ND weights (NZ disabled): {name}, format={npu_format}"
+            )
+    prefix = name.rsplit(".", 1)[0]
+    return [
+        (f"{prefix}.{ep_rank * parameter.shape[0] + i}.{target}", tensor)
+        for i, tensor in enumerate(parameter.unbind(0))
+    ]
+
+
 def normalize_scale_inv_name(name: str) -> tuple[str, bool]:
     suffix = "_scale_inv"
     if name.endswith(suffix):

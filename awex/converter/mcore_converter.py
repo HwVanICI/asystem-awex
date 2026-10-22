@@ -24,6 +24,7 @@ from torch import distributed as dist
 from transformers import PretrainedConfig
 
 from awex import logging
+from awex.converter.weights_converter import direct_moe_transfer_enabled
 from awex.sharding.rank_info import RankInfo
 from awex.util.common import divide
 
@@ -384,8 +385,15 @@ class McoreToHFWeightConverter:
             infer_conf.get("train_pp_stage_layer_id_map")
         )
         self._infer_device_backend = self._resolve_infer_device_backend(infer_conf)
-        # Keep training-side tensors in canonical HF/Megatron orientation.
-        # NPU/vLLM-ascend layout adaptation is handled on inference side.
+        self._direct_moe = direct_moe_transfer_enabled(
+            hf_config,
+            self._infer_device_backend,
+            infer_conf.get("engine_name"),
+            rank_info,
+            infer_conf.get("infer_engine_config"),
+        )
+        # Legacy conversion keeps canonical HF/Megatron orientation; native
+        # experts are packed separately in _convert_linear.
         self._transpose_moe_fc1_for_npu = False
         self._transpose_log_once = set()
         self.router_dtype = infer_conf.get("router_dtype", "bf16")
@@ -530,6 +538,28 @@ class McoreToHFWeightConverter:
     def _convert_linear(
         self, name: str, parameter: torch.Tensor
     ) -> List[Tuple[str, torch.Tensor]]:
+        if self._direct_moe and ".experts." in name and ".weight" in name:
+            hidden = self.hf_config.hidden_size
+            intermediate = self.hf_config.moe_intermediate_size
+            if "linear_fc1.weight" in name:
+                target, shape = (
+                    "gate_up_proj_transposed.weight",
+                    (2 * intermediate, hidden),
+                )
+            elif "linear_fc2.weight" in name:
+                target, shape = "down_proj_transposed.weight", (hidden, intermediate)
+            else:
+                raise NotImplementedError(f"Unsupported parameter name: {name}")
+            if tuple(parameter.shape) != shape or parameter.dtype not in (
+                torch.bfloat16,
+                torch.float16,
+            ):
+                raise ValueError(
+                    f"Direct NPU MoE transfer requires canonical unsharded FP16/BF16 expert matrices: "
+                    f"{name}, expected {shape}, got {tuple(parameter.shape)}, {parameter.dtype}"
+                )
+            # Pack once per training shard; inference replicas reuse it.
+            return [(target, parameter.transpose(0, 1).contiguous())]
         converted: List[Tuple[str, torch.Tensor]]
         if "linear_fc1.weight" in name:
             if self._fuse_gate_up_proj(name):

@@ -86,6 +86,8 @@ class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
     parameters to ``model.language_model.*``.
     """
 
+    _engine_name = "vllm"
+
     def __init__(self, model_config, infer_engine_config, rank_info):
         self.vl_model_config = model_config
         super().__init__(
@@ -115,6 +117,7 @@ class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
             (".self_attn.proj", ".attention.dense"),
             (".self_attn.q_norm", ".attention.query_layernorm"),
             (".self_attn.k_norm", ".attention.key_layernorm"),
+            (".experts.routed_experts.", ".experts."),
         ]
         for old, new in replacements:
             if old in name:

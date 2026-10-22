@@ -975,9 +975,7 @@ class McoreToHFWeightConverterQwen3VL(McoreToHFWeightConverter):
         ]
 
 
-class VLLMToHFWeightConverterQwen3VL(
-    SGlangToHFWeightConverter,
-):
+class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
     """vLLM-side converter for Qwen3-VL multimodal models.
 
     Handles the ``model.language_model.*`` prefix, GDN linear_attn
@@ -985,6 +983,8 @@ class VLLMToHFWeightConverterQwen3VL(
     vLLM uses the same parameter names as the HF checkpoint for Qwen3-VL,
     so minimal normalization is needed.
     """
+
+    _engine_name = "vllm"
 
     def __init__(
         self,
