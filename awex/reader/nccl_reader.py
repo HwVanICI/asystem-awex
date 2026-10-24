@@ -513,6 +513,7 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
             torch.cuda.empty_cache()
         if device_util.get_device_type() == "npu":
             torch.npu.empty_cache()
+            torch.npu.memory.host_empty_cache()
         logger.info(
             f"Finished updating weights in colocate mode for rank {self.transfer_rank}"
         )
