@@ -143,7 +143,7 @@ class AwexVLLMServerAdapter:
 
     def release_memory_occupation(self, tags=None) -> None:
         logger.info("Release memory occupation via vLLM sleep.")
-        self._call_engine_async("sleep", 1)
+        self._call_engine_async("sleep", 2)
 
     def resume_memory_occupation(self, tags=None) -> None:
         if isinstance(tags, str):

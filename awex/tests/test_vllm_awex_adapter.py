@@ -1,4 +1,5 @@
 import types
+from unittest.mock import Mock
 
 import pytest
 
@@ -137,3 +138,12 @@ def test_validation_failure_on_second_dp_core_is_not_dropped():
 
     with pytest.raises(RuntimeError, match="1 inconsistent weights"):
         reader._validate_weights(0)
+
+
+def test_release_memory_occupation_uses_level_two_sleep():
+    adapter = _build_adapter(with_dp_cores=True)
+    adapter._call_engine_async = Mock()
+
+    adapter.release_memory_occupation()
+
+    adapter._call_engine_async.assert_called_once_with("sleep", 2)
