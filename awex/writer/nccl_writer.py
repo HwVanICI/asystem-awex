@@ -57,7 +57,7 @@ class NCCLWeightsWriter(WeightsExchangeShardingWriter):
         self.transfer_plan = TransferPlanBuilder(
             self.infer_world_size,
             self.training_world_size,
-            self.num_infer_engines,
+            self.plan_num_engines,
             self.enable_debug_mode,
         ).build_local_transfer_plan(
             self.infer_params_meta,

@@ -87,6 +87,8 @@ class InferenceConfig:
     # the ipc backend of weights exchange, can be "cpu" or "cuda"
     weights_exchange_ipc_backend: str = "cuda"
     weights_comm_nccl_group_size: int = 1
+    # Explicit instance sizes enable heterogeneous reader layouts in one fleet.
+    reader_world_sizes: Optional[List[int]] = None
 
     def validate(self) -> None:
         """Validate configuration fields for consistency and correctness.

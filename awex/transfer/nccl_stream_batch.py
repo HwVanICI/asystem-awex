@@ -15,7 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 
-import math
 import os
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -216,19 +215,19 @@ class NcclColocateStreamBatchTransport:
         Total rounds: log2(world_size)
         Each rank sends/recvs to/from ALL ranks in the other half of its partition.
         """
-        num_rounds = int(math.log2(world_size))
+        num_rounds = (world_size - 1).bit_length()
         prefix = f"[{os.getpid()}] [{rank_coordinate}] [step {step_id}]"
         start_time = time.time()
         logger.info(
             f"{prefix} Starting recursive partition transfer with {num_rounds} rounds"
         )
         for round_idx in range(num_rounds):
-            partition_size = world_size // (2**round_idx)
+            partition_size = 2 ** (num_rounds - round_idx)
             half = partition_size // 2
 
             # Determine my partition base (which partition I'm in)
             partition_base = (transfer_rank // partition_size) * partition_size
-            partition_end = partition_base + partition_size
+            partition_end = min(partition_base + partition_size, world_size)
             offset_in_partition = transfer_rank - partition_base
 
             # Determine if I'm in first half or second half of my partition

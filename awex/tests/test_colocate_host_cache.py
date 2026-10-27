@@ -21,6 +21,8 @@ def test_colocate_update_releases_idle_npu_host_cache(monkeypatch, device_type):
     reader.send_transfer_plan = reader.transfer_plan = SimpleNamespace(operations={})
     reader.send_ranks_sample = []
     reader.weights_update_group = object()
+    reader.already_initialized = True
+    reader.destroy_pg_after_update = False
     reader.deserialized_weights = {}
     reader.parameters = {}
     reader._history_update_weights_time = {}

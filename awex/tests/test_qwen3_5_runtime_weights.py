@@ -179,6 +179,7 @@ def test_tied_head_metadata_and_reader_agree(converter, monkeypatch, tied, stage
         weight_converter=converter,
         hf_config=model.config,
         rank_info=rank_info,
+        infer_conf={},
     )
     WorkerWeightsReader.initialize(reader)
     expected = set()

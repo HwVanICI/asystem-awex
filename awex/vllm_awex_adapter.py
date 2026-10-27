@@ -49,6 +49,7 @@ class AwexVLLMServerAdapter:
         dump_weights_list_for_validation: Optional[list[str]] = None,
         dump_weights_dir_for_validation: Optional[str] = None,
         loop: Optional[asyncio.AbstractEventLoop] = None,
+        reader_world_sizes: Optional[list[int]] = None,
     ):
         self._engine_client = engine_client
         self._engine_core = engine_client.engine_core
@@ -90,6 +91,7 @@ class AwexVLLMServerAdapter:
             nnodes=resolved_nnodes,
             node_rank=resolved_node_rank,
             num_engines=num_engines,
+            reader_world_sizes=reader_world_sizes,
             engine_rank=engine_rank,
             meta_server_addr=meta_server_addr,
             comm_backend=comm_backend,

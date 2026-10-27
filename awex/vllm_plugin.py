@@ -118,6 +118,7 @@ class AwexInitRequest(OpenAIBaseModel):
     meta_server_addr: str
     engine_rank: int = 0
     num_engines: int = 1
+    reader_world_sizes: list[int] | None = None
     comm_backend: str = "file"
     enable_debug_mode: bool = False
     debug_mode_config: dict[str, Any] | None = None
@@ -471,6 +472,7 @@ def register_awex_plugin() -> None:
                 meta_server_addr=request.meta_server_addr,
                 engine_rank=request.engine_rank,
                 num_engines=request.num_engines,
+                reader_world_sizes=request.reader_world_sizes,
                 comm_backend=request.comm_backend,
                 enable_debug_mode=request.enable_debug_mode,
                 debug_mode_config=request.debug_mode_config,

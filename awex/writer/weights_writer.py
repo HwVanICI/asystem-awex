@@ -31,6 +31,7 @@ from awex.meta.meta_resolver import (
     ParameterMeta,
 )
 from awex.meta.meta_server import MetaServerClient
+from awex.meta.reader_layouts import LayoutWeightConverter, namespace_metadata
 from awex.meta.train_meta_resolver import McoreParamMetaResolver
 from awex.models.registry import get_train_weights_converter
 from awex.sharding.param_sharding import (
@@ -152,10 +153,25 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
         logger.info(
             f"Writer transfer rank: {self.transfer_rank}, transfer world size: {self.transfer_world_size}"
         )
-        self.parameter_meta_resolver = McoreParamMetaResolver(
-            self.train_engine, self.train_engine.hf_config, self.infer_conf
-        )
-        self.parameters_meta = self.parameter_meta_resolver.get_parameters_meta()
+        layouts = self.infer_conf.get("layouts")
+        resolvers = [
+            McoreParamMetaResolver(self.train_engine, self.hf_config, conf)
+            for conf in (layouts or [self.infer_conf])
+        ]
+        self.parameter_meta_resolver = resolvers[0]
+        if layouts:
+            self.parameters_meta = []
+            for layout, resolver in zip(layouts, resolvers):
+                self.parameters_meta.extend(
+                    namespace_metadata(
+                        resolver.get_parameters_meta(), layout["infer_atten_tp_size"]
+                    )
+                )
+            self.parameters_meta = list(
+                {p.name: p for p in self.parameters_meta}.values()
+            )
+        else:
+            self.parameters_meta = self.parameter_meta_resolver.get_parameters_meta()
         logger.info(
             "Finished querying and building parameters meta from all training workers"
         )
@@ -204,22 +220,34 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
             self.infer_params_meta,
             raise_exception=not self.enable_debug_mode,
         )
-        self.weight_converter = get_train_weights_converter(
-            self.train_engine.engine_name,
-            self.model_arch_name,
-            self.hf_config,
-            self.rank_info,
-            {
-                **self.infer_conf,
-                "train_pp_stage_layer_id_map": (
-                    self.parameter_meta_resolver.get_pp_stage_layer_id_map()
-                ),
-            },
-            tf_config=_maybe_get_tf_config(self.model),
+        converters = {}
+        expert_converters = {}
+        for layout, resolver in zip(layouts or [self.infer_conf], resolvers):
+            converter = get_train_weights_converter(
+                self.train_engine.engine_name,
+                self.model_arch_name,
+                self.hf_config,
+                self.rank_info,
+                {
+                    **layout,
+                    "train_pp_stage_layer_id_map": resolver.get_pp_stage_layer_id_map(),
+                },
+                tf_config=_maybe_get_tf_config(self.model),
+            )
+            converters.setdefault(layout["infer_atten_tp_size"], converter)
+            direct_moe = layout.get("direct_moe_transfer", False)
+            expert_converters.setdefault(direct_moe, converter)
+        self.weight_converter = (
+            LayoutWeightConverter(converters, expert_converters.values())
+            if layouts
+            else next(iter(converters.values()))
         )
         logger.info("Start to get number of inference engines from meta server")
         self.num_infer_engines = self.meta_server_client.get_object(
             "num_infer_engines", timeout=self.timeout
+        )
+        self.plan_num_engines = (
+            1 if "layouts" in self.infer_conf else self.num_infer_engines
         )
         logger.info("Finished getting number of inference engines from meta server")
         self.infer_instance_world_size = self.infer_params_meta[0].shards[0].world_size
@@ -441,11 +469,14 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
             return
         parameters = self.convert_parameters()
         for name, parameter in parameters.items():
-            if name in self.dump_weights_list_for_validation:
+            if (
+                name in self.dump_weights_list_for_validation
+                or name.rpartition("/")[2] in self.dump_weights_list_for_validation
+            ):
                 # save to file
                 abs_path = os.path.join(
                     self.dump_weights_dir_for_validation,
-                    f"writer_{os.getpid()}_converted_{name}.{step_id}.pt",
+                    f"writer_{os.getpid()}_converted_{name.replace('/', '_')}.{step_id}.pt",
                 )
                 torch.save(parameter.detach().cpu(), abs_path)
                 logger.info(f"[Writer] Saved parameter(converted) {name} to {abs_path}")
