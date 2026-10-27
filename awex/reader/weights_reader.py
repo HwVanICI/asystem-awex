@@ -30,6 +30,7 @@ from awex.meta.meta_resolver import (
     ParameterMeta,
 )
 from awex.meta.meta_server import MetaServerClient
+from awex.meta.reader_layouts import layout_name, merge_reader_layouts
 from awex.models.registry import get_infer_weights_converter
 from awex.sharding.param_sharding import (
     get_rank_info_extractor,
@@ -133,6 +134,8 @@ class WeightsReader(WeightExchangeReader):
         self.infer_world_size = (
             self.num_engines * self.tp_size * self.pp_size * self.dp_size
         )
+        if config.reader_world_sizes is not None:
+            self.infer_world_size = sum(config.reader_world_sizes)
         self.validated_steps = 0
         self.start_step = -1
         self.weights_validation_steps = config.weights_validation_steps
@@ -197,7 +200,35 @@ class WeightsReader(WeightExchangeReader):
             # build meta/slices with the same tensor layout assumptions.
             "device_backend": device_util.get_device_type(),
         }
-        self.meta_server_client.put_object("infer_conf", self.infer_conf)
+        if self.infer_engine_config.reader_world_sizes is not None:
+            self.meta_server_client.put_object(
+                f"reader_layout_{self.engine_rank}",
+                (self.infer_conf, self.parameters_meta),
+            )
+            self.meta_server_client.add_object_to_set(
+                "reader_layouts_ready", self.engine_rank
+            )
+            self.meta_server_client.wait_set_until_size(
+                "reader_layouts_ready", self.num_engines, timeout=self.timeout
+            )
+            entries = [
+                self.meta_server_client.get_object(
+                    f"reader_layout_{rank}", timeout=self.timeout
+                )
+                for rank in range(self.num_engines)
+            ]
+            if any(
+                conf["infer_engine_config"].reader_world_sizes
+                != self.infer_engine_config.reader_world_sizes
+                for conf, _ in entries
+            ):
+                raise ValueError("All readers must agree on reader_world_sizes")
+            self.parameters_meta, layouts = merge_reader_layouts(
+                entries, self.infer_engine_config.reader_world_sizes
+            )
+            self.infer_conf["layouts"] = layouts
+        if self.engine_rank == 0:
+            self.meta_server_client.put_object("infer_conf", self.infer_conf)
         logger.info(f"Put inference config {self.infer_conf} to meta server")
         if self.engine_rank == 0:
             self.meta_server_client.put_object(
@@ -353,6 +384,9 @@ class WeightsReader(WeightExchangeReader):
         self.meta_server_client.add_object_to_set(
             "finished_weights_update_engines", self.engine_rank
         )
+        if self.infer_engine_config.reader_world_sizes is not None:
+            # The controller wakes P/D together after the whole transaction.
+            return
         self.inference_engine.resume_memory_occupation("kv_cache")
         logger.info(
             f"Finished resuming kvcache memory occupation for engine rank {self.engine_rank}"
@@ -681,6 +715,13 @@ class WorkerWeightsReader:
         self.training_world_size = training_params_meta[0].shards[0].world_size
         self.infer_instance_world_size = parameters_meta[0].shards[0].world_size
         self.infer_world_size = num_engines * self.infer_instance_world_size
+        self.plan_num_engines = num_engines
+        if "layouts" in infer_conf:
+            self.infer_world_size = infer_conf["infer_world_size"]
+            self.infer_instance_world_size = infer_conf[
+                "infer_engine_config"
+            ].reader_world_sizes[engine_rank]
+            self.plan_num_engines = 1
         self.transfer_world_size = self.training_world_size + self.infer_world_size
         self.rank_info = get_rank_info_extractor(engine_name)(
             model_context, engine_rank
@@ -690,6 +731,11 @@ class WorkerWeightsReader:
             +self.engine_rank * self.infer_instance_world_size
             + self.rank_info.global_rank
         )
+        if "layouts" in infer_conf:
+            self.transfer_rank = (
+                sum(infer_conf["infer_engine_config"].reader_world_sizes[:engine_rank])
+                + self.rank_info.global_rank
+            )
         self.meta_server_addr = meta_server_addr
         self.meta_server_client = MetaServerClient(*self.meta_server_addr.split(":"))
         self.weight_converter = get_infer_weights_converter(
@@ -700,7 +746,11 @@ class WorkerWeightsReader:
             rank_info=self.rank_info,
         )
         self.current_worker_parameters_meta = [
-            p.to_local_parameter_meta(self.rank_info.global_rank)
+            p.to_local_parameter_meta(
+                self.transfer_rank
+                if "layouts" in infer_conf
+                else self.rank_info.global_rank
+            )
             for p in self.parameters_meta
         ]
         self.total_local_num_elements = sum(
@@ -757,6 +807,11 @@ class WorkerWeightsReader:
             logger.info(
                 "WeightsReader: added lm_head.weight alias for tied embeddings."
             )
+        if "layouts" in self.infer_conf:
+            self.parameters = {
+                layout_name(self.rank_info.attn_tp_size, name): tensor
+                for name, tensor in self.parameters.items()
+            }
 
     def pre_update_weights(self, step_id, **kwargs):
         pass

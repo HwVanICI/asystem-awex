@@ -62,7 +62,7 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
         plan_builder = TransferPlanBuilder(
             self.infer_world_size,
             self.training_world_size,
-            self.num_engines,
+            self.plan_num_engines,
             self.enable_debug_mode,
         )
         self.transfer_plan = plan_builder.build_local_transfer_plan(
@@ -284,7 +284,7 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
         plan_builder = TransferPlanBuilder(
             self.infer_world_size,
             self.training_world_size,
-            self.num_engines,
+            self.plan_num_engines,
             self.enable_debug_mode,
         )
         self.send_transfer_plan = plan_builder.build_local_transfer_plan(
@@ -463,6 +463,7 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
         import torch.distributed as dist
 
         assert self.enable_colocate_mode, "Colocate mode is not enabled"
+        self._init_weights_exchange_process_group()
         self.collect_training_weights(step_id, **kwargs)
         logger.info(
             f"Start to update weights using NCCL for step {step_id} from {len(self.transfer_plan.operations)} "
@@ -508,6 +509,7 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
         )
         write_finished_key = f"write_finished{key_suffix}"
         self.meta_server_client.get_object_then_delete(write_finished_key)
+        self._destroy_weights_exchange_process_group()
         gc.collect()
         if device_util.get_device_type() == "cuda":
             torch.cuda.empty_cache()
