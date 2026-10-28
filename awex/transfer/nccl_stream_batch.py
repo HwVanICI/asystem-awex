@@ -106,6 +106,8 @@ class NcclColocateStreamBatchTransport:
                 p2p_ops = []
                 for op in ops:
                     send_tensor = send_parameters[op.send_shard_meta.name]
+                    # The publisher holds immutable grouped IPC snapshots until
+                    # acknowledgement; only non-contiguous slices need copies.
                     tensor_sliced = slice_tensor(
                         send_tensor, op, True, slice_context=train_slice_context
                     )
@@ -115,7 +117,7 @@ class NcclColocateStreamBatchTransport:
                     )
                     p2p_op = dist.P2POp(
                         dist.isend if async_op else dist.send,
-                        tensor_sliced.clone(),
+                        tensor_sliced,
                         recv_rank,
                         group=weights_update_group,
                     )

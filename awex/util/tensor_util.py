@@ -17,6 +17,7 @@
 
 import io
 import multiprocessing as mp
+import pickle
 from multiprocessing.reduction import ForkingPickler
 from typing import Callable, Dict, Iterable, List, Tuple, Union
 
@@ -166,6 +167,29 @@ def ipc_serialize(value) -> bytes:
 
 def ipc_deserialize(data: bytes):
     return ForkingPickler.loads(data)
+
+
+def _rebuild_npu_tensor_on_current_device(*args):
+    from torch_npu.multiprocessing.reductions import rebuild_npu_tensor
+
+    args = _modify_tuple(
+        args, _REDUCE_TENSOR_ARG_DEVICE_INDEX, lambda _: device_util.current_device()
+    )
+    return rebuild_npu_tensor(*args)
+
+
+class _NpuIPCUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (
+            module == "torch_npu.multiprocessing.reductions"
+            and name == "rebuild_npu_tensor"
+        ):
+            return _rebuild_npu_tensor_on_current_device
+        return super().find_class(module, name)
+
+
+def npu_ipc_deserialize(data: bytes):
+    return _NpuIPCUnpickler(io.BytesIO(data)).load()
 
 
 def cuda_ipc_serialize(value) -> bytes:

@@ -41,6 +41,7 @@ from awex.util.system_util import count_open_fds
 from awex.util.tensor_util import (
     cuda_ipc_deserialize,
     ipc_deserialize,
+    npu_ipc_deserialize,
     reconstruct_tensors_from_groups,
 )
 
@@ -330,7 +331,10 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
         logger.info(f"Open fds before deserialization: {count_open_fds()}")
         # Deserialize weights into tensors
         if self.ipc_backend in ("cpu", "npu"):
-            group_shared, metadata, names = ipc_deserialize(serialized_weights)
+            deserialize = (
+                npu_ipc_deserialize if self.ipc_backend == "npu" else ipc_deserialize
+            )
+            group_shared, metadata, names = deserialize(serialized_weights)
             group_shared = [t.to(device_id) for t in group_shared]
         else:
             group_shared, metadata, names = cuda_ipc_deserialize(serialized_weights)
