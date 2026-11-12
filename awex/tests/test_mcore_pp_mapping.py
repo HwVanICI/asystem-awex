@@ -219,6 +219,7 @@ class _DummyConverter:
 def test_writer_convert_parameters_passes_vp_stage(monkeypatch):
     writer = object.__new__(WeightsExchangeShardingWriter)
     writer.model = [_DummyModel(0), _DummyModel(1)]
+    writer.train_engine = SimpleNamespace(frozen_hf_parameters={})
     writer.weight_converter = _DummyConverter()
     writer.enable_mem_debug = False
     writer.transfer_rank = 0

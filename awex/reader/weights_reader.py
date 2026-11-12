@@ -199,6 +199,11 @@ class WeightsReader(WeightExchangeReader):
             # Carry runtime backend explicitly so training-side converter can
             # build meta/slices with the same tensor layout assumptions.
             "device_backend": device_util.get_device_type(),
+            "has_mtp": any(p.name.startswith("mtp.") for p in self.parameters_meta),
+            "direct_moe_transfer": any(
+                p.name.endswith("gate_up_proj_transposed.weight")
+                for p in self.parameters_meta
+            ),
         }
         if self.infer_engine_config.reader_world_sizes is not None:
             self.meta_server_client.put_object(

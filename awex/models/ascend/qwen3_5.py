@@ -24,6 +24,7 @@ from awex.converter.mcore_converter import (
 )
 from awex.converter.sglang_converter import SGlangToHFWeightConverter
 from awex.converter.weights_converter import append_scale_inv, normalize_scale_inv_name
+from awex.meta.reader_layouts import layout_name
 from awex.sharding.param_sharding import (
     ShardingStrategy,
     ShardingType,
@@ -975,6 +976,53 @@ class McoreToHFWeightConverterQwen3VL(McoreToHFWeightConverter):
         ]
 
 
+def convert_frozen_mtp_weights(weights, hf_config, infer_conf):
+    """Pack complete HF MTP tensors into the reader's TP/native-expert layout."""
+    tp = infer_conf["infer_atten_tp_size"]
+    kv_heads = hf_config.text_config.num_key_value_heads
+    native_moe = infer_conf.get("direct_moe_transfer", False)
+    result = {}
+    for name, tensor in weights.items():
+        if ".self_attn.q_proj." in name:
+            prefix, suffix = name.split(".self_attn.q_proj.")
+            components = [tensor]
+            for projection in ("k_proj", "v_proj"):
+                value = weights[f"{prefix}.self_attn.{projection}.{suffix}"]
+                if kv_heads < tp:
+                    value = (
+                        value.reshape(kv_heads, -1, *value.shape[1:])
+                        .repeat_interleave(tp // kv_heads, dim=0)
+                        .flatten(0, 1)
+                    )
+                components.append(value)
+            shards = [value.chunk(tp, dim=0) for value in components]
+            tensor = torch.cat(
+                [shard[rank] for rank in range(tp) for shard in shards], dim=0
+            )
+            name = f"{prefix}.attention.query_key_value_proj.{suffix}"
+        elif ".self_attn.k_proj." in name or ".self_attn.v_proj." in name:
+            continue
+        else:
+            name = name.replace(".self_attn.o_proj.", ".attention.dense.")
+            name = name.replace(".self_attn.q_norm.", ".attention.query_layernorm.")
+            name = name.replace(".self_attn.k_norm.", ".attention.key_layernorm.")
+        name = name.replace(".shared_expert.", ".shared_experts.")
+        if native_moe and ".mlp.experts." in name:
+            if name.endswith(".gate_proj.weight"):
+                up = weights[name.replace(".gate_proj.weight", ".up_proj.weight")]
+                tensor = torch.cat((tensor, up), dim=0).t().contiguous()
+                name = name.replace(
+                    ".gate_proj.weight", ".gate_up_proj_transposed.weight"
+                )
+            elif name.endswith(".up_proj.weight"):
+                continue
+            elif name.endswith(".down_proj.weight"):
+                tensor = tensor.t().contiguous()
+                name = name.replace(".down_proj.weight", ".down_proj_transposed.weight")
+        result[layout_name(tp, name)] = tensor
+    return result
+
+
 class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
     """vLLM-side converter for Qwen3-VL multimodal models.
 
@@ -1106,6 +1154,14 @@ class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
         return append_scale_inv(name, has_scale_inv)
 
     def convert_param(self, name, parameter):
+        if name.startswith("mtp."):
+            name = name.replace("shared_expert.", "shared_experts.")
+            converted = super().convert_param(
+                self._normalize_name("model." + name.removeprefix("mtp.")), parameter
+            )
+            return [
+                ("mtp." + key.removeprefix("model."), value) for key, value in converted
+            ]
         if name.startswith("visual."):
             converted_params = self._convert_visual_param(name, parameter)
             return converted_params
