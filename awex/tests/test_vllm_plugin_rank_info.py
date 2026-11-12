@@ -45,6 +45,7 @@ def test_dp_identity_survives_configless_reader_rpc(
     worker.local_rank = 3
     worker.model_runner = SimpleNamespace(
         vllm_config=SimpleNamespace(
+            speculative_config=None,
             parallel_config=SimpleNamespace(
                 rank=3,
                 world_size=4,
@@ -55,7 +56,7 @@ def test_dp_identity_survives_configless_reader_rpc(
                 data_parallel_rank=dp_index if moe else 0,
                 data_parallel_index=dp_index,
                 enable_expert_parallel=moe,
-            )
+            ),
         ),
         model=None,
     )

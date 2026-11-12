@@ -28,6 +28,39 @@ from awex.vllm_awex_adapter import AwexVLLMServerAdapter
 
 logger = logging.getLogger(__name__)
 
+
+class MTPModelView:
+    """Expose target and private Qwen MTP weights without moving graph storage."""
+
+    def __init__(self, target, draft):
+        self.target = target
+        self.draft = draft
+        self.config = target.config
+        self.target_modules = {id(module) for _, module in target.named_modules()}
+
+    def named_modules(self):
+        yield from self.target.named_modules()
+        for name, module in self.draft.model.named_modules():
+            if id(module) not in self.target_modules:
+                yield "mtp" + ("." + name if name else ""), module
+
+    def named_parameters(self):
+        for prefix, module in self.named_modules():
+            for name, parameter in module.named_parameters(recurse=False):
+                yield f"{prefix}.{name}" if prefix else name, parameter
+
+    def refresh_lm_head(self):
+        import torch
+
+        target = (
+            self.target.get_language_model()
+            if hasattr(self.target, "get_language_model")
+            else self.target
+        )
+        with torch.no_grad():
+            self.draft.lm_head.weight.copy_(target.lm_head.weight)
+
+
 # Newer vLLM moved OpenAIBaseModel and removed the shared module-level router.
 # Try new paths first, fall back to legacy.
 try:
@@ -352,9 +385,25 @@ def _patch_awex_worker() -> None:
         if isinstance(infer_engine_config, dict):
             infer_engine_config = InferenceConfig.from_dict(infer_engine_config)
             task_kwargs["infer_engine_config"] = infer_engine_config
-        task_kwargs["model"] = self.model_runner.model
+        model = self.model_runner.model
+        spec = self.model_runner.vllm_config.speculative_config
+        draft = getattr(self.model_runner, "drafter", None)
+        if (
+            spec is not None
+            and spec.method == "mtp"
+            and draft is not None
+            and spec.draft_model_config.hf_config.model_type == "qwen3_5_mtp"
+        ):
+            if not hasattr(self, "_awex_mtp_model"):
+                self._awex_mtp_model = MTPModelView(model, draft.model)
+            model = self._awex_mtp_model
+        task_kwargs["model"] = model
         task_kwargs["model_context"] = _awex_model_context(self, infer_engine_config)
         result = target(**task_kwargs)
+        if isinstance(model, MTPModelView) and task_qualname.endswith(
+            "._update_parameters_in_tp_worker"
+        ):
+            model.refresh_lm_head()
         return _sanitize_for_ipc(result)
 
     WorkerBase.awex_get_model_context = awex_get_model_context

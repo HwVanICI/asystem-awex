@@ -180,6 +180,22 @@ class McoreParamMetaResolver(ParamMetaResolver):
                             "vp_stage": vp_stage,
                         }
                     )
+        for name, param in getattr(
+            self._train_engine, "frozen_hf_parameters", {}
+        ).items():
+            tp = self._infer_conf["infer_atten_tp_size"]
+            name = name.removeprefix(f"tp{tp}/")
+            if not name.startswith("mtp."):
+                continue
+            params_meta.append(
+                {
+                    "name": name,
+                    "shape": tuple(param.shape),
+                    "numel": param.numel(),
+                    "dtype": param.dtype,
+                    "is_hf_weight": True,
+                }
+            )
         # use all gather to get the global meta
         global_metadata: List[Dict[str, Any]] = [None] * dist.get_world_size()  # type: ignore
         logger.info(
@@ -198,6 +214,8 @@ class McoreParamMetaResolver(ParamMetaResolver):
     def _get_sharding_info(
         self, name: str, rank_info: RankInfo, param_meta: Dict[str, Any]
     ) -> Tuple[ShardingType, int, int]:
+        if param_meta.get("is_hf_weight", False):
+            return ShardingType.NO_SHARDING, 0, 1
         return self._sharding_strategy.get_sharding_strategy(
             name, rank_info=rank_info, param_meta=param_meta
         )
@@ -251,6 +269,8 @@ def _build_pp_stage_layer_id_map(
         if pp_size is None:
             pp_size = int(rank_info.pp_size)
         for param_meta in rank_meta["params_meta"]:
+            if param_meta.get("is_hf_weight", False):
+                continue
             local_layer_id = _extract_layer_id_from_param_name(param_meta["name"])
             if local_layer_id is None:
                 continue
@@ -291,6 +311,8 @@ def _canonicalize_pp_layer_names_in_global_meta(
         rank_info: RankInfo = rank_meta["rank_info"]
         pp_rank = int(rank_info.pp_rank)
         for param_meta in rank_meta["params_meta"]:
+            if param_meta.get("is_hf_weight", False):
+                continue
             local_layer_id = _extract_layer_id_from_param_name(param_meta["name"])
             if local_layer_id is None:
                 continue

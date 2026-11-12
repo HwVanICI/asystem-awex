@@ -37,6 +37,7 @@ from awex.models.registry import get_train_weights_converter
 from awex.sharding.param_sharding import (
     get_rank_info_extractor,
 )
+from awex.util import device as device_util
 from awex.util.common import (
     check_train_infer_params_meta,
     compute_statistics,
@@ -154,6 +155,13 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
             f"Writer transfer rank: {self.transfer_rank}, transfer world size: {self.transfer_world_size}"
         )
         layouts = self.infer_conf.get("layouts")
+        provider = getattr(self.train_engine, "get_frozen_hf_parameters", None)
+        frozen = provider(self.infer_conf) if provider is not None else {}
+        if frozen and not layouts:
+            # Only explicit reader layouts use TP-prefixed transfer keys.
+            prefix = f"tp{self.infer_conf['infer_atten_tp_size']}/"
+            frozen = {name.removeprefix(prefix): t for name, t in frozen.items()}
+        self.train_engine.frozen_hf_parameters = frozen
         resolvers = [
             McoreParamMetaResolver(self.train_engine, self.hf_config, conf)
             for conf in (layouts or [self.infer_conf])
@@ -274,6 +282,7 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
                 if required is not None and hf_name not in required:
                     continue
                 converted[hf_name] = hf_param
+        converted.update(self._frozen_parameters(required))
         if (
             getattr(self.hf_config, "tie_word_embeddings", False)
             and self.rank_info.pp_rank == self.rank_info.pp_size - 1
@@ -396,6 +405,13 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
             self.meta_server_client.delete_if_exists("all_training_offloaded_weights")
         logger.info("Finished releasing weights memory occupation")
 
+    def _frozen_parameters(self, required=None):
+        return {
+            name: tensor.to(device_util.get_torch_device())
+            for name, tensor in self.train_engine.frozen_hf_parameters.items()
+            if required is None or name in required
+        }
+
     def _write_weights(self, step_id, **kwargs):
         logger.info(f"Writing weights for step {step_id}")
         logger.info(f"GPU status before write weights:\n{get_gpu_status()}")
@@ -423,6 +439,11 @@ class WeightsExchangeShardingWriter(WeightExchangeWriter):
                     )
                 self.write_tensors(step_id, tensor_pairs, **kwargs)
                 temp_parameters.clear()
+        for name, parameter in self._frozen_parameters().items():
+            param_meta = self.current_worker_parameters_map[name]
+            self.write_tensors(
+                step_id, [(name, parameter, param_meta.shards[0], param_meta)], **kwargs
+            )
         gc.collect()
         logger.info(f"GPU status after write weights:\n{get_gpu_status()}")
         if self.enable_colocate_mode:
