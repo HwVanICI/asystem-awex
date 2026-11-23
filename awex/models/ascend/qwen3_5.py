@@ -1027,10 +1027,22 @@ class VLLMToHFWeightConverterQwen3VL(
                 (destination, source.squeeze(1).transpose(0, 1))
             )
             derived_names.add(prefix + ".ascend_conv1d_weight")
-        # Keep tied head names for both metadata and receiving tensors.
-        for name, parameter in model.named_parameters(remove_duplicate=False):
-            if name not in derived_names:
-                yield name, parameter
+        # Let PyTorch deduplicate MoE weights and recover any omitted tied alias.
+        missing = {"lm_head.weight", "model.embed_tokens.weight"}
+        for name, parameter in super().iter_model_parameters(model):
+            if name in derived_names:
+                continue
+            missing.discard(name.removeprefix("language_model."))
+            yield name, parameter
+
+        language_prefix = "language_model." if hasattr(model, "language_model") else ""
+        for key in sorted(missing):
+            name = language_prefix + key
+            try:
+                parameter = model.get_parameter(name)
+            except AttributeError:
+                continue  # This pipeline stage does not own the weight.
+            yield name, parameter
 
     @torch.no_grad()
     def post_update_weights(self):

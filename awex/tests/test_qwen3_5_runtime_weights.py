@@ -45,6 +45,8 @@ def make_model(cache_kind=None):
     conv = model.layer.linear_attn.conv1d = nn.Conv1d(6, 6, 4, groups=6, bias=False)
     model.layer.mlp = nn.Module()
     gate = model.layer.mlp.gate = nn.Linear(6, 4, bias=False, dtype=torch.bfloat16)
+    model.layer.mlp.experts = nn.Module()
+    model.layer.mlp.experts._gate = gate
     if cache_kind:
         for module, name, shape in (
             (conv, "ascend_conv1d_weight", (4, 6)),
@@ -206,3 +208,47 @@ def test_tied_head_metadata_and_reader_agree(converter, monkeypatch, tied, stage
                     rtol=0,
                     atol=0,
                 )
+
+
+@pytest.mark.parametrize("head_first", [False, True])
+def test_tied_module_alias_in_either_registration_order(converter, head_first):
+    model = nn.Module()
+    backbone = nn.Module()
+    embedding = nn.Embedding(4, 2)
+    backbone.embed_tokens = embedding
+    if head_first:
+        model.lm_head = embedding
+    model.model = backbone
+    if not head_first:
+        model.lm_head = embedding
+    names = list(converter.iter_model_parameters(model))
+    assert len(names) == 2
+    assert dict(names) == {
+        "model.embed_tokens.weight": embedding.weight,
+        "lm_head.weight": embedding.weight,
+    }
+
+
+@pytest.mark.parametrize("outer_head_first", [False, True])
+def test_wrapped_tied_head_emits_each_converted_name_once(converter, outer_head_first):
+    model = nn.Module()
+    language_model = nn.Module()
+    language_model.model = nn.Module()
+    embedding = language_model.model.embed_tokens = nn.Embedding(4, 2)
+    language_model.lm_head = embedding
+    if outer_head_first:
+        model.lm_head = embedding
+    model.language_model = language_model
+    if not outer_head_first:
+        model.lm_head = embedding
+
+    converted = [
+        (key, weight)
+        for name, parameter in converter.iter_model_parameters(model)
+        for key, weight in converter.convert_param(name, parameter)
+    ]
+    assert sorted(key for key, _ in converted) == [
+        "lm_head.weight",
+        "model.language_model.embed_tokens.weight",
+    ]
+    assert all(weight is embedding.weight for _, weight in converted)
