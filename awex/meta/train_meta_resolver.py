@@ -233,6 +233,8 @@ def _maybe_get_tf_config(models):
 
 
 def _extract_layer_id_from_param_name(name: str) -> Optional[int]:
+    if name.startswith("mtp."):
+        return None
     marker = ".layers."
     marker_idx = name.find(marker)
     if marker_idx < 0:
