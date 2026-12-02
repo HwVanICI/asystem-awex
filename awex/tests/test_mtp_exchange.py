@@ -27,12 +27,174 @@ from awex.meta.train_meta_resolver import (
     _canonicalize_pp_layer_names_in_global_meta,
 )
 from awex.models.ascend.qwen3_5 import (
+    McoreToHFWeightConverterQwen3VL,
+    Qwen3VLShardingStrategy,
     VLLMToHFWeightConverterQwen3VL,
     convert_frozen_mtp_weights,
 )
 from awex.sharding.param_sharding import ShardingType
 from awex.vllm_plugin import MTPModelView
 from awex.writer import weights_writer
+
+
+@pytest.fixture
+def trained_converter():
+    converter = McoreToHFWeightConverterQwen3VL.__new__(McoreToHFWeightConverterQwen3VL)
+    converter.hf_config = SimpleNamespace(
+        hidden_size=8,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=2,
+        num_experts=4,
+        moe_intermediate_size=2,
+        layer_types=["linear_attention"] * 60,
+    )
+    converter.rank_info = SimpleNamespace(
+        pp_rank=4, pp_size=5, attn_tp_rank=0, attn_tp_size=2, ep_rank=1, ep_size=2
+    )
+    converter._pp_stage_layer_id_map = {(4, 0): {0: 48}}
+    converter.infer_conf = {"has_mtp": True}
+    converter._direct_moe = True
+    converter._transpose_moe_fc1_for_npu = False
+    converter.router_dtype = torch.bfloat16
+    converter.infer_atten_tp_size = 2
+    return converter
+
+
+@pytest.mark.parametrize(
+    "source,target",
+    [
+        ("eh_proj.weight", "fc.weight"),
+        ("enorm.weight", "pre_fc_norm_embedding.weight"),
+        ("hnorm.weight", "pre_fc_norm_hidden.weight"),
+        ("final_layernorm.weight", "norm.weight"),
+    ],
+)
+def test_trained_mtp_top_level_mapping_and_sharding(trained_converter, source, target):
+    parameter = torch.ones(4, 16) if target == "fc.weight" else torch.ones(8)
+    converted = dict(
+        trained_converter.convert_param(
+            f"module.language_model.mtp.layers.0.{source}", parameter
+        )
+    )
+    assert converted.keys() == {f"mtp.{target}"}
+    assert converted[f"mtp.{target}"] is parameter
+    strategy = Qwen3VLShardingStrategy.__new__(Qwen3VLShardingStrategy)
+    strategy.rank_info = SimpleNamespace(tp_size=2)
+    expected = (
+        (ShardingType.TP_SHARDING, 0, 2)
+        if target == "fc.weight"
+        else (ShardingType.NO_SHARDING, 0, 1)
+    )
+    assert strategy.get_sharding_strategy(f"mtp.{target}") == expected
+
+
+@pytest.mark.parametrize("infer_tp", [2, 4])
+def test_trained_mtp_qkv_is_full_attention_and_not_pp_remapped(
+    monkeypatch, trained_converter, infer_tp
+):
+    from awex.converter import mcore_converter
+
+    q = torch.arange(64.0).reshape(8, 8)
+    z = q + 100
+    k = torch.arange(32.0).reshape(4, 8) + 200
+    v = k + 100
+    full = torch.cat(
+        [
+            torch.cat(
+                (
+                    q[i * 4 : i * 4 + 4],
+                    z[i * 4 : i * 4 + 4],
+                    k[i * 2 : i * 2 + 2],
+                    v[i * 2 : i * 2 + 2],
+                )
+            )
+            for i in range(2)
+        ]
+    )
+    monkeypatch.setattr(mcore_converter, "get_full_tensor", lambda *a, **k: full)
+    trained_converter.infer_atten_tp_size = infer_tp
+    output = []
+    for rank, local in enumerate(full.chunk(2)):
+        trained_converter.rank_info.attn_tp_rank = rank
+        converted = dict(
+            trained_converter.convert_param(
+                "mtp.layers.0.mtp_model_layer.self_attention.linear_qkv.weight", local
+            )
+        )
+        output.append(converted["mtp.layers.0.attention.query_key_value_proj.weight"])
+    query = torch.stack((q.reshape(4, 2, 8), z.reshape(4, 2, 8)), dim=1).reshape(16, 8)
+    expected = torch.cat(
+        [
+            torch.cat(
+                (
+                    query.chunk(infer_tp)[rank],
+                    k.chunk(2)[rank * 2 // infer_tp],
+                    v.chunk(2)[rank * 2 // infer_tp],
+                )
+            )
+            for rank in range(infer_tp)
+        ]
+    )
+    torch.testing.assert_close(torch.cat(output), expected, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("native_moe", [False, True])
+def test_trained_mtp_writer_uses_live_expert_weights(
+    monkeypatch, trained_converter, native_moe
+):
+    model = nn.Linear(8, 4, bias=False, dtype=torch.bfloat16)
+    parameter = model.weight
+    source_name = "mtp.layers.0.mtp_model_layer.mlp.experts.linear_fc1.weight0"
+    monkeypatch.setattr(
+        weights_writer,
+        "get_mcore_model_parameters",
+        lambda model: {source_name: model.weight},
+    )
+    writer = weights_writer.WeightsExchangeShardingWriter.__new__(
+        weights_writer.WeightsExchangeShardingWriter
+    )
+    writer.model = [model]
+    writer.train_engine = SimpleNamespace(frozen_hf_parameters={})
+    writer.hf_config = SimpleNamespace(tie_word_embeddings=False)
+    writer.transfer_rank = 0
+    writer.enable_mem_debug = False
+    writer.weight_converter = trained_converter
+    trained_converter._direct_moe = native_moe
+    for version in (2.0, 5.0):
+        with torch.no_grad():
+            parameter.fill_(version)
+        converted = writer.convert_parameters()
+        prefix = "mtp.layers.0.mlp.experts.2."
+        if native_moe:
+            expected = {prefix + "gate_up_proj_transposed.weight": parameter.t()}
+        else:
+            expected = dict(
+                zip(
+                    (prefix + "gate_proj.weight", prefix + "up_proj.weight"),
+                    parameter.chunk(2),
+                )
+            )
+        assert converted.keys() == expected.keys()
+        for name in expected:
+            torch.testing.assert_close(converted[name], expected[name], rtol=0, atol=0)
+
+
+def test_trained_mtp_metadata_does_not_extend_backbone_pp_layers():
+    metadata = [
+        {
+            "rank_info": SimpleNamespace(pp_rank=0, pp_size=2),
+            "params_meta": [{"name": "model.layers.0.weight"}],
+        },
+        {
+            "rank_info": SimpleNamespace(pp_rank=1, pp_size=2),
+            "params_meta": [{"name": "mtp.layers.0.mlp.gate.weight"}],
+        },
+    ]
+    layout = _build_pp_stage_layer_id_map(metadata)
+    assert layout == {(0, 0): {0: 0}}
+    _canonicalize_pp_layer_names_in_global_meta(metadata, layout)
+    assert metadata[1]["params_meta"][0]["name"] == "mtp.layers.0.mlp.gate.weight"
 
 
 @pytest.mark.parametrize("tp", [1, 2, 4])

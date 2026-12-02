@@ -961,6 +961,11 @@ class McoreToHFWeightConverterQwen3VL(McoreToHFWeightConverter):
         language_prefix = "language_model."
         name = name.replace(language_prefix, "")
 
+        if name.startswith("mtp."):
+            if not self.infer_conf.get("has_mtp", False):
+                return []
+            return self._convert_mtp_param(name, parameter)
+
         if "self_attention" in name:
             converted_params = self._convert_attn_param(
                 name, parameter, vp_stage=vp_stage
@@ -973,6 +978,39 @@ class McoreToHFWeightConverterQwen3VL(McoreToHFWeightConverter):
         return [
             (s.replace("model.", "model.language_model.", 1), t)
             for s, t in converted_params
+        ]
+
+    def _convert_mtp_param(
+        self, name: str, parameter: torch.Tensor
+    ) -> list[tuple[str, torch.Tensor]]:
+        layer, suffix = name.removeprefix("mtp.layers.").split(".", 1)
+        if not suffix.startswith("mtp_model_layer."):
+            target = {
+                "eh_proj.weight": "fc.weight",
+                "enorm.weight": "pre_fc_norm_embedding.weight",
+                "hnorm.weight": "pre_fc_norm_hidden.weight",
+                "final_layernorm.weight": "norm.weight",
+            }[suffix]
+            return [(f"mtp.{target}", parameter)]
+
+        suffix = suffix.removeprefix("mtp_model_layer.")
+        if suffix == "self_attention.linear_qkv.weight":
+            converted = _split_mcore_gated_attn_qkv(
+                parameter,
+                self.hf_config,
+                self.infer_atten_tp_size,
+                self.rank_info.attn_tp_rank,
+                self.rank_info.attn_tp_size,
+            )
+        elif "self_attention" in suffix:
+            converted = self._convert_attention_param(suffix, parameter, layer)
+        elif suffix == "mlp.router.weight":
+            converted = [self._convert_gate(suffix, parameter)]
+        else:
+            converted = self._convert_mlp_param(suffix, parameter, layer)
+        return [
+            (f"mtp.layers.{layer}.{self._normalize_attn_name(key)}", value)
+            for key, value in converted
         ]
 
 
