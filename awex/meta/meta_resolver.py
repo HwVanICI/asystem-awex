@@ -25,6 +25,7 @@ from awex.meta.weight_meta import (
     ParameterReplicaMeta,
     ParameterShardMeta,
 )
+from awex.models.bailing_v3_vl import language_config_for_metadata
 from awex.sharding.param_sharding import (
     ShardingType,
 )
@@ -60,7 +61,9 @@ class ParamMetaResolver(ABC):
 
     def __init__(self, hf_config):
         self.hf_config = hf_config
-        self.num_hidden_layers = get_num_hidden_layers(hf_config)
+        self.num_hidden_layers = get_num_hidden_layers(
+            language_config_for_metadata(hf_config)
+        )
 
     @abstractmethod
     def get_model_arch_name(self) -> str:

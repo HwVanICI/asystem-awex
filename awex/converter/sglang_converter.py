@@ -43,6 +43,21 @@ class SGlangToHFWeightConverter:
         rank_info,
     ):
         self.model_config = model_config
+        text_config = getattr(model_config, "text_config", None)
+        if text_config is not None and (
+            getattr(model_config, "model_type", "") == "bailing_moe_v3_vl"
+            or type(model_config).__name__ == "BailingMoeV3VLConfig"
+        ):
+            for field in (
+                "num_attention_heads",
+                "num_key_value_heads",
+                "hidden_size",
+                "head_dim",
+                "num_hidden_layers",
+                "intermediate_size",
+            ):
+                if not hasattr(model_config, field) and hasattr(text_config, field):
+                    setattr(model_config, field, getattr(text_config, field))
         self.total_num_heads = model_config.num_attention_heads
         self.total_kv_heads = model_config.num_key_value_heads
         self.infer_engine_config = infer_engine_config

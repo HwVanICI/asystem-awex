@@ -100,6 +100,7 @@ class InferParamMetaResolver(ParamMetaResolver):
             self._model_arch_name,
             self.infer_engine_config,
             self.rank0_info,
+            hf_config=self.hf_config,
         )
         self._params_meta = self._build_params_meta()
         if self._inference_engine.config.enable_debug_mode:
@@ -199,6 +200,30 @@ class InferParamMetaResolver(ParamMetaResolver):
         """
         model = kwargs["model"]
         model_context = kwargs["model_context"]
+        hf_config = getattr(model, "config", None)
+        text_config = getattr(hf_config, "text_config", None)
+        if text_config is not None and (
+            getattr(hf_config, "model_type", "") == "bailing_moe_v3_vl"
+            or type(hf_config).__name__ == "BailingMoeV3VLConfig"
+        ):
+            for field in (
+                "vocab_size",
+                "hidden_size",
+                "intermediate_size",
+                "num_hidden_layers",
+                "num_attention_heads",
+                "num_key_value_heads",
+                "head_dim",
+                "attention_dropout",
+                "max_position_embeddings",
+                "rope_theta",
+                "num_experts",
+                "num_experts_per_tok",
+                "moe_intermediate_size",
+                "tie_word_embeddings",
+            ):
+                if not hasattr(hf_config, field) and hasattr(text_config, field):
+                    setattr(hf_config, field, getattr(text_config, field))
         params_meta = []
         rank_info = get_rank_info_extractor(engine_name)(model_context, engine_rank)
         hf_config = getattr(model, "config", None) or model_context.get("hf_config")
