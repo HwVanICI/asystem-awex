@@ -412,6 +412,12 @@ def awex_update_weights_from_disk(
 
 
 def flush_cache(self):
+    # AWEX invokes this only after direct parameter writes have completed.
+    from awex.models.bailing_v3_runtime import refresh_bailing_v3_mla
+
+    count = refresh_bailing_v3_mla(self.model_runner.model)
+    if count:
+        logger.info("AWEX refreshed %d Bailing V3 MLA projection pairs", count)
     flush_fn = getattr(self.model_runner, "flush_cache", None)
     if callable(flush_fn):
         return flush_fn()
