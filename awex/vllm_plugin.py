@@ -31,17 +31,25 @@ logger = logging.getLogger(__name__)
 # Newer vLLM moved OpenAIBaseModel and removed the shared module-level router.
 # Try new paths first, fall back to legacy.
 try:
-    from vllm.entrypoints.openai.engine.protocol import OpenAIBaseModel
+    from vllm.entrypoints.serve.engine.protocol import OpenAIBaseModel
 except ImportError:
-    from vllm.entrypoints.openai.protocol import OpenAIBaseModel
+    try:
+        from vllm.entrypoints.openai.engine.protocol import OpenAIBaseModel
+    except ImportError:
+        from vllm.entrypoints.openai.protocol import OpenAIBaseModel
 
 try:
-    from vllm.entrypoints.openai.api_server import router  # type: ignore[attr-defined]
+    from vllm.entrypoints.launchers.api_server.entry import router
 
     _USING_LEGACY_VLLM_ROUTER = True
 except ImportError:
-    router = APIRouter()
-    _USING_LEGACY_VLLM_ROUTER = False
+    try:
+        from vllm.entrypoints.openai.api_server import router
+
+        _USING_LEGACY_VLLM_ROUTER = True
+    except ImportError:
+        router = APIRouter()
+        _USING_LEGACY_VLLM_ROUTER = False
 
 _awex_build_app_patched = False
 
@@ -404,6 +412,12 @@ def awex_update_weights_from_disk(
 
 
 def flush_cache(self):
+    # AWEX invokes this only after direct parameter writes have completed.
+    from awex.models.bailing_v3_runtime import refresh_bailing_v3_mla
+
+    count = refresh_bailing_v3_mla(self.model_runner.model)
+    if count:
+        logger.info("AWEX refreshed %d Bailing V3 MLA projection pairs", count)
     flush_fn = getattr(self.model_runner, "flush_cache", None)
     if callable(flush_fn):
         return flush_fn()

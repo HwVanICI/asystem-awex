@@ -29,6 +29,7 @@ from awex.meta.weight_meta import (
     compute_total_model_size,
     dump_parameters_meta,
 )
+from awex.models.bailing_v3_vl import language_config_for_metadata
 from awex.models.registry import get_train_weights_converter
 from awex.sharding.param_sharding import ShardingType
 from awex.sharding.rank_info import RankInfo
@@ -62,7 +63,9 @@ class McoreParamMetaResolver(ParamMetaResolver):
         rank = self._rank_info.global_rank
         self._infer_conf = infer_conf
         self.infer_hf_config = infer_conf["hf_config"]
-        self.num_hidden_layers = self.infer_hf_config.num_hidden_layers
+        self.num_hidden_layers = language_config_for_metadata(
+            self.infer_hf_config
+        ).num_hidden_layers
         self._pp_stage_layer_id_map: Dict[Tuple[int, int], Dict[int, int]] = {}
         # yyyy_mm_dd_hh_mm_ss
         suffix = (

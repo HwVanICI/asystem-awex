@@ -18,8 +18,8 @@
 """vLLM OpenAI API server entrypoint with Awex routes registered."""
 
 import uvloop
-from vllm.entrypoints.openai.api_server import run_server
-from vllm.entrypoints.openai.cli_args import make_arg_parser, validate_parsed_serve_args
+from vllm.entrypoints.common.cli_args import make_arg_parser, validate_parsed_serve_args
+from vllm.entrypoints.launchers.api_server.entry import run_server
 from vllm.entrypoints.utils import cli_env_setup
 
 try:
