@@ -31,17 +31,25 @@ logger = logging.getLogger(__name__)
 # Newer vLLM moved OpenAIBaseModel and removed the shared module-level router.
 # Try new paths first, fall back to legacy.
 try:
-    from vllm.entrypoints.openai.engine.protocol import OpenAIBaseModel
+    from vllm.entrypoints.serve.engine.protocol import OpenAIBaseModel
 except ImportError:
-    from vllm.entrypoints.openai.protocol import OpenAIBaseModel
+    try:
+        from vllm.entrypoints.openai.engine.protocol import OpenAIBaseModel
+    except ImportError:
+        from vllm.entrypoints.openai.protocol import OpenAIBaseModel
 
 try:
-    from vllm.entrypoints.openai.api_server import router  # type: ignore[attr-defined]
+    from vllm.entrypoints.launchers.api_server.entry import router
 
     _USING_LEGACY_VLLM_ROUTER = True
 except ImportError:
-    router = APIRouter()
-    _USING_LEGACY_VLLM_ROUTER = False
+    try:
+        from vllm.entrypoints.openai.api_server import router
+
+        _USING_LEGACY_VLLM_ROUTER = True
+    except ImportError:
+        router = APIRouter()
+        _USING_LEGACY_VLLM_ROUTER = False
 
 _awex_build_app_patched = False
 

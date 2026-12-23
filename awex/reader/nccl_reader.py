@@ -162,12 +162,31 @@ class NCCLWorkerWeightsReader(WorkerWeightsReader):
             self.weights_update_group, self.transfer_rank, self.world_size
         )
 
-    def _set_device(self):
-        gpu_id = getattr(self.scheduler, "gpu_id", None) or getattr(
-            self.scheduler, "local_rank", None
-        )
+    def _get_device_id(self):
+        if self.engine_name == "vllm":
+            # vLLM has already resolved DP offsets and visibility mappings.
+            # A TP-local rank can repeat across DP replicas and is not a
+            # device ordinal. Use the device that owns the worker's model.
+            for owner in (
+                self.scheduler,
+                getattr(self.scheduler, "model_runner", None),
+            ):
+                device = getattr(owner, "device", None)
+                if device is not None:
+                    device = torch.device(device)
+                    if device.index is not None:
+                        return device.index
+            # Older workers may not expose a device attribute.
+            return device_util.current_device()
+        gpu_id = getattr(self.scheduler, "gpu_id", None)
+        if gpu_id is None:
+            gpu_id = getattr(self.scheduler, "local_rank", None)
         if gpu_id is None:
             gpu_id = int(os.environ.get("LOCAL_RANK", 0))
+        return gpu_id
+
+    def _set_device(self):
+        gpu_id = self._get_device_id()
         device_type = device_util.get_device_type()
         device_count = device_util.device_count() or 1
         if device_type == "cuda":
