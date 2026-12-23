@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 from transformers import PretrainedConfig
 
-from awex.models import get_sharding_strategy
+from awex.models.ling_linear import BailingLinearMoeShardingStrategy
 from awex.models.registry import get_train_weights_converter
 from awex.sharding.param_sharding import ShardingType
 from awex.sharding.rank_info import RankInfo
@@ -89,8 +89,7 @@ def test_bailing_linear_train_converter_accepts_tf_config():
 def test_bailing_linear_sharding_strategy_handles_mla_exceptions():
     rank_info = _make_rank_info()
     rank_info.tp_size = 2
-    strategy_cls = get_sharding_strategy("BailingMoeV2_5ForCausalLM")
-    strategy = strategy_cls(
+    strategy = BailingLinearMoeShardingStrategy(
         engine_name="sglang",
         enable_dp_attention=False,
         enable_dp_lm_head=False,
