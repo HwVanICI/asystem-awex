@@ -387,7 +387,9 @@ def _patch_awex_worker() -> None:
             task_kwargs["infer_engine_config"] = infer_engine_config
         model = self.model_runner.model
         spec = self.model_runner.vllm_config.speculative_config
-        draft = getattr(self.model_runner, "drafter", None)
+        draft = getattr(self.model_runner, "speculator", None)
+        if draft is None:
+            draft = getattr(self.model_runner, "drafter", None)
         if (
             spec is not None
             and spec.method == "mtp"

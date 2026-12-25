@@ -11,6 +11,59 @@ def _capture_context(**kwargs):
     return kwargs["model_context"]
 
 
+def _capture_parameter_names(**kwargs):
+    return [name for name, _ in kwargs["model"].named_parameters()]
+
+
+@pytest.mark.parametrize("proposer_attribute", ["drafter", "speculator"])
+def test_mtp_worker_exposes_draft_weights(monkeypatch, proposer_attribute):
+    from torch import nn
+    from vllm.distributed import parallel_state
+    from vllm.v1.worker import worker_base
+
+    for getter in ("get_tp_group", "get_pp_group", "get_ep_group"):
+        monkeypatch.setattr(
+            parallel_state,
+            getter,
+            lambda: SimpleNamespace(rank_in_group=0, world_size=1),
+        )
+    worker_class = type("TestWorker", (), {})
+    monkeypatch.setattr(worker_base, "WorkerBase", worker_class)
+    vllm_plugin._patch_awex_worker()
+    target = nn.Module()
+    target.config = SimpleNamespace()
+    target.embed_tokens = nn.Embedding(4, 3)
+    target.lm_head = nn.Linear(3, 4, bias=False)
+    draft = nn.Module()
+    draft.model = nn.Module()
+    draft.model.embed_tokens = target.embed_tokens
+    draft.model.fc = nn.Linear(6, 3, bias=False)
+    draft.lm_head = nn.Linear(3, 4, bias=False)
+    worker = worker_class()
+    worker.model_runner = SimpleNamespace(
+        model=target,
+        vllm_config=SimpleNamespace(
+            speculative_config=SimpleNamespace(
+                method="mtp",
+                draft_model_config=SimpleNamespace(
+                    hf_config=SimpleNamespace(model_type="qwen3_5_mtp")
+                ),
+            ),
+            parallel_config=SimpleNamespace(
+                tensor_parallel_size=1,
+                pipeline_parallel_size=1,
+                data_parallel_size=1,
+                data_parallel_index=0,
+            ),
+        ),
+        **{proposer_attribute: SimpleNamespace(model=draft)},
+    )
+
+    names = worker.awex_execute(__name__, "_capture_parameter_names")
+
+    assert set(names) == {"embed_tokens.weight", "lm_head.weight", "mtp.fc.weight"}
+
+
 @pytest.mark.parametrize(
     ("moe", "dp_size", "dp_index", "engine_rank"),
     [(False, 8, 2, 1), (False, 1, 0, 3), (True, 8, 2, 1)],
