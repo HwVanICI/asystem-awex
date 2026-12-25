@@ -1086,6 +1086,9 @@ class VLLMToHFWeightConverterQwen3VL(SGlangToHFWeightConverter):
         self._runtime_copies = []
         derived_names = set()
         for prefix, module in model.named_modules():
+            destination = getattr(module, "_recurrent_dt_bias_fp32", None)
+            if destination is not None:
+                self._runtime_copies.append((destination, module.dt_bias))
             if prefix.endswith(".mlp.gate"):
                 destination = getattr(module, "weight_fp32", None)
                 if destination is not None:

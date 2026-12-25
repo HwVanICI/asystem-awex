@@ -42,12 +42,16 @@ def make_model(cache_kind=None):
     model = nn.Module()
     model.layer = nn.Module()
     model.layer.linear_attn = nn.Module()
+    model.layer.linear_attn.dt_bias = nn.Parameter(torch.zeros(6, dtype=torch.bfloat16))
     conv = model.layer.linear_attn.conv1d = nn.Conv1d(6, 6, 4, groups=6, bias=False)
     model.layer.mlp = nn.Module()
     gate = model.layer.mlp.gate = nn.Linear(6, 4, bias=False, dtype=torch.bfloat16)
     model.layer.mlp.experts = nn.Module()
     model.layer.mlp.experts._gate = gate
     if cache_kind:
+        model.layer.linear_attn.register_buffer(
+            "_recurrent_dt_bias_fp32", torch.zeros(6), persistent=False
+        )
         for module, name, shape in (
             (conv, "ascend_conv1d_weight", (4, 6)),
             (gate, "weight_fp32", (4, 6)),
@@ -67,10 +71,16 @@ def make_model(cache_kind=None):
 @pytest.mark.parametrize("cache_kind", ["parameter", "buffer", "attribute"])
 def test_refresh_preserves_storage_across_updates(converter, cache_kind):
     model, conv, gate = make_model(cache_kind)
-    destinations = (conv.ascend_conv1d_weight, gate.weight_fp32)
+    gdn = model.layer.linear_attn
+    destinations = (
+        conv.ascend_conv1d_weight,
+        gate.weight_fp32,
+        gdn._recurrent_dt_bias_fp32,
+    )
     pointers = [tensor.data_ptr() for tensor in destinations]
     parameters = dict(converter.iter_model_parameters(model))
     assert set(parameters) == {
+        "layer.linear_attn.dt_bias",
         "layer.linear_attn.conv1d.weight",
         "layer.mlp.gate.weight",
     }
@@ -80,14 +90,19 @@ def test_refresh_preserves_storage_across_updates(converter, cache_kind):
         with torch.no_grad():
             conv.weight.copy_(torch.arange(24).reshape(6, 1, 4) + offset)
             gate.weight.copy_(torch.arange(24).reshape(4, 6) + offset)
+            gdn.dt_bias.copy_(torch.arange(6) - offset)
         converter.post_update_weights()
         assert conv.ascend_conv1d_weight is destinations[0]
         assert gate.weight_fp32 is destinations[1]
+        assert gdn._recurrent_dt_bias_fp32 is destinations[2]
         assert [tensor.data_ptr() for tensor in destinations] == pointers
         torch.testing.assert_close(
             conv.ascend_conv1d_weight, conv.weight.squeeze(1).t()
         )
         torch.testing.assert_close(gate.weight_fp32, gate.weight.float())
+        torch.testing.assert_close(
+            gdn._recurrent_dt_bias_fp32, gdn.dt_bias.float(), rtol=0, atol=0
+        )
 
 
 def test_legacy_layout_and_reenumeration_clear_cached_sources(converter):
